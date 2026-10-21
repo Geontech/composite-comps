@@ -48,3 +48,9 @@ catch_discover_tests(vita49_packet_type_tests)
 add_executable(parser_hardening_tests parser_hardening_tests.cpp)
 target_link_libraries(parser_hardening_tests PRIVATE pkt_protocols Catch2::Catch2WithMain)
 catch_discover_tests(parser_hardening_tests)
+
+# RFNoC CHDR: both link byte orders, CHDR_W geometry, tick timestamps, lock-in re-validation,
+# and detection ordering against vita49.
+add_executable(chdr_parser_tests chdr_parser_tests.cpp)
+target_link_libraries(chdr_parser_tests PRIVATE pkt_protocols Catch2::Catch2WithMain)
+catch_discover_tests(chdr_parser_tests)

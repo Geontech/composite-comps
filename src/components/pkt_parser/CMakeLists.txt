@@ -25,8 +25,10 @@
 # component.cpp defines the module entry points `create` and `composite_abi_version` --
 # linking two components' registrations into one test executable is a duplicate-symbol error.
 comps_add_object_library(pkt_protocols
-    SOURCES overlay/sdds.cpp
+    SOURCES overlay/chdr.cpp
+            overlay/sdds.cpp
             overlay/vita49.cpp
+            parsers/chdr_parser.cpp
             parsers/sdds_parser.cpp
             parsers/vita49_parser.cpp
             parsers/vita49dot1_parser.cpp

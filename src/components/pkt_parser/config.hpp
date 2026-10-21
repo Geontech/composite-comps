@@ -59,9 +59,19 @@ struct signal_overrides {
     // FFT data from a remote producer: declaring fft_size / fft_window_sum_sq here lets a
     // downstream psd normalize exactly as it would behind a local fft component.
     std::vector<std::string> annotations;
+
+    // RFNoC CHDR framing parameters. CHDR carries neither on the wire, so unlike the fields
+    // above these configure the parser rather than override something it extracted.
+    struct chdr_options {
+        uint32_t width{};                 // CHDR_W in bits (64/128/256/512); 0 = 64, the UHD default
+        std::optional<double> tick_rate;  // Hz of the 64-bit timestamp ticks; unset = sample_rate
+        COMPOSITE_FIELDS(chdr_options, width, tick_rate);
+    };
+
+    chdr_options chdr;
     COMPOSITE_FIELDS(signal_overrides,
                      center_frequency, bandwidth, sample_rate, data_format, transport,
-                     annotations);
+                     annotations, chdr);
 };
 
 } // namespace struct_props

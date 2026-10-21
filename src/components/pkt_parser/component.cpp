@@ -47,7 +47,18 @@ pkt_parser::pkt_parser(std::string_view id) : composite::component(id) {
             if (!v.transport.empty() &&
                 v.transport != "sdds" &&
                 v.transport != "vita49" &&
-                v.transport != "vita49.1") {
+                v.transport != "vita49.1" &&
+                v.transport != "chdr") {
+                return false;
+            }
+            // CHDR_W is a fixed set of bus widths (0 = the 64-bit default). The tick rate, like
+            // the sample rate below, divides timestamp arithmetic.
+            if (v.chdr.width != 0 && v.chdr.width != 64 && v.chdr.width != 128 &&
+                v.chdr.width != 256 && v.chdr.width != 512) {
+                return false;
+            }
+            if (v.chdr.tick_rate.has_value() &&
+                !(std::isfinite(*v.chdr.tick_rate) && *v.chdr.tick_rate > 0.0)) {
                 return false;
             }
             // A set sample-rate override must be a positive finite number: it feeds

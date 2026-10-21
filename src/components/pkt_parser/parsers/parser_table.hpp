@@ -39,11 +39,14 @@
  *   300  sdds
  *   250  <- room for a downstream V49 extension that must beat both V49.1 and V49
  *   200  vita49.1   (more specific than vita49)
+ *   150  chdr       (no magic word, but its Length-must-match-datagram check is far stricter
+ *                    than vita49's packet-type nibble, which claims most CHDR first bytes)
  *   100  vita49
  */
 #pragma once
 
 #include "config.hpp"
+#include "chdr_parser.hpp"
 #include "protocol_parser.hpp"
 #include "sdds_parser.hpp"
 #include "vita49_parser.hpp"
@@ -92,6 +95,7 @@ inline auto parser_table() -> std::vector<parser_entry> {
     std::vector<parser_entry> table;
     table.push_back(make_parser_entry<sdds_parser>("sdds", 300));
     table.push_back(make_parser_entry<vita49dot1_parser>("vita49.1", 200));
+    table.push_back(make_parser_entry<chdr_parser>("chdr", 150));
     table.push_back(make_parser_entry<vita49_parser>("vita49", 100));
 
     register_local_parsers(table);
