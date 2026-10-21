@@ -13,7 +13,7 @@ The following components are available:
 - **[file_writer](src/components/file_writer/)** - General-purpose file writer for data streams
 - **[histogram](src/components/histogram/README.md)** - Real-time histogram accumulator for ADC sample distribution analysis
 - **[pkt_builder](src/components/pkt_builder/)** - VITA 49 packet builder (egress)
-- **[pkt_parser](src/components/pkt_parser/)** - VITA 49 packet parser
+- **[pkt_parser](src/components/pkt_parser/)** - Packet parser (VITA 49, VITA 49.1, SDDS, RFNoC CHDR)
 - **[psd](src/components/psd/)** - Power spectral density calculator
 - **[udp_sink](src/components/udp_sink/)** - UDP packet transmitter (egress)
 - **[udp_source](src/components/udp_source/README.md)** - High-performance UDP packet receiver with multiple backends

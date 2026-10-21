@@ -31,6 +31,12 @@ TEST_CASE("parser table is ordered most-specific-first", "[parser_table]") {
     REQUIRE(v49dot1 != order.end());
     REQUIRE(v49 != order.end());
     CHECK(v49dot1 < v49);
+
+    // chdr must precede vita49 too: CHDR has no magic word, and vita49's packet-type nibble check
+    // claims most CHDR first bytes (the low byte of the destination endpoint ID).
+    const auto chdr = std::find(order.begin(), order.end(), "chdr");
+    REQUIRE(chdr != order.end());
+    CHECK(chdr < v49);
 }
 
 TEST_CASE("parser table specificities are strictly descending", "[parser_table]") {

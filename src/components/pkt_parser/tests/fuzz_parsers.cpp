@@ -26,6 +26,7 @@
 // Build/run is gated on BUILD_TESTING; see tests/CMakeLists.txt. For the strongest
 // signal, build the enclosing project with -fsanitize=address,undefined.
 
+#include "parsers/chdr_parser.hpp"
 #include "parsers/sdds_parser.hpp"
 #include "parsers/vita49_parser.hpp"
 #include "parsers/vita49dot1_parser.hpp"
@@ -48,7 +49,11 @@ int main() {
     parsers::sdds_parser sdds(ov);
     parsers::vita49_parser v49(ov);
     parsers::vita49dot1_parser v491(ov);
-    parsers::protocol_parser* parsers_under_test[] = {&sdds, &v49, &v491};
+    parsers::chdr_parser chdr(ov);
+    struct_props::signal_overrides ov_chdr512{};
+    ov_chdr512.chdr.width = 512;
+    parsers::chdr_parser chdr512(ov_chdr512);
+    parsers::protocol_parser* parsers_under_test[] = {&sdds, &v49, &v491, &chdr, &chdr512};
 
     const composite::metadata md;
     std::size_t handled = 0;
