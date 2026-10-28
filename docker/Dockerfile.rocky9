@@ -6,8 +6,9 @@
 # fleet must be compiled against the exact published SDK and run on the exact published runtime,
 # so the framework ABI in the image is provably the reviewed one. Pass digests for a release build
 # (`composite:0.5.0-devel@sha256:...`); tags are fine for local work.
-ARG COMPOSITE_DEVEL_IMAGE=geontech/composite:0.5.0-devel
-ARG COMPOSITE_RUNTIME_IMAGE=geontech/composite:0.5.0
+ARG COMPOSITE_VERSION=0.5.4
+ARG COMPOSITE_DEVEL_IMAGE=geontech/composite:${COMPOSITE_VERSION}-devel
+ARG COMPOSITE_RUNTIME_IMAGE=geontech/composite:${COMPOSITE_VERSION}
 
 FROM ${COMPOSITE_DEVEL_IMAGE} AS builder
 
@@ -19,10 +20,10 @@ RUN microdnf install -y --enablerepo=crb fftw-devel openssl-devel zlib-devel \
 WORKDIR /src
 COPY . .
 
-# The `install` preset is the same configuration CI qualifies: Release, tests off, warnings as
-# errors, and COMPS_REQUIRE_EXACT_COMPOSITE=ON so the image cannot be built against a framework
-# nobody chose. Only CMAKE_INSTALL_PREFIX is overridden.
+ARG COMPOSITE_VERSION
+
 RUN cmake --preset install -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DCOMPS_COMPOSITE_VERSION=${COMPOSITE_VERSION} \
     && cmake --build build/install --parallel \
     && cmake --install build/install --prefix /opt/comps/runtime --component Runtime
 
@@ -37,9 +38,9 @@ FROM ${COMPOSITE_RUNTIME_IMAGE} AS runtime
 
 ARG IMAGE_CREATED
 ARG IMAGE_REVISION
-ARG IMAGE_VERSION=0.1.0
+ARG IMAGE_VERSION=0.1.1
 ARG IMAGE_SOURCE=https://github.com/geontech/composite-comps
-ARG COMPOSITE_VERSION=0.5.0
+ARG COMPOSITE_VERSION
 
 # The framework base sets its own name/version/description labels, and a label can be overwritten
 # but never removed -- left alone they would identify this image as the framework. Restate them,

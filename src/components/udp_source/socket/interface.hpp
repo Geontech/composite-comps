@@ -40,6 +40,7 @@ namespace udp {
 struct metrics {
     composite::metrics::counter<uint64_t>& packets_received;
     composite::metrics::counter<uint64_t>& bytes_received;
+    composite::metrics::counter<uint64_t>& packets_filtered;
     composite::metrics::counter<uint64_t>& packets_dropped;
     composite::metrics::counter<uint64_t>& kernel_drops;
     composite::metrics::histogram& batch_sizes;

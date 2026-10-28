@@ -66,6 +66,7 @@ public:
 
         // IGMP configuration (automatically enabled for multicast destinations)
         std::string src_ip;               // Source IP for IGMP (required for multicast)
+        std::optional<uint16_t> vlan_id;  // 0 or unset for untagged
         bool igmp_respond_to_queries = true;
 
         // Optional metrics for the receiver
@@ -91,7 +92,7 @@ private:
     /// caught and the queue (manager singleton state the destructor would otherwise never
     /// release — a ctor throw skips ~dpdk) handed back before rethrowing.
     auto init_after_queue_allocation() -> void;
-    /// Release manager/NIC state (queue allocation, multicast MAC filter). Idempotent;
+    /// Release manager state (queue allocation). Idempotent;
     /// shared by ~dpdk and the constructor failure path.
     auto release_nic_resources() -> void;
 
@@ -99,9 +100,14 @@ private:
 
     // Packet parsing helper
     struct udp_payload {
+        enum class disposition : uint8_t {
+            forward,
+            filtered,
+            malformed
+        };
         uint8_t* data;
         uint16_t length;
-        bool valid;
+        disposition result;
     };
     auto extract_udp_payload(rte_mbuf* mbuf) -> udp_payload;
 
@@ -135,9 +141,6 @@ private:
     // IGMP manager (optional)
     std::unique_ptr<igmp::manager> m_igmp_mgr;
 
-    // Track multicast MAC addresses added to NIC filter (6 bytes for Ethernet MAC)
-    std::array<uint8_t, 6> m_mcast_mac{};
-    bool m_mcast_mac_added{false};
     std::optional<uint32_t> m_dst_ip_be;
     std::chrono::steady_clock::time_point m_last_igmp_poll;
 
@@ -147,7 +150,8 @@ private:
     std::vector<rte_mbuf*> m_rx_burst;
 
     // Statistics
-    std::atomic<uint64_t> m_pkts_dropped{0};  // Invalid/filtered packets
+    std::atomic<uint64_t> m_pkts_filtered{0};  // Valid traffic outside this UDP stream
+    std::atomic<uint64_t> m_pkts_dropped{0};  // Malformed packets / receiver errors
     std::atomic<uint64_t> m_bursts_empty{0};   // Number of empty rx_burst calls
     std::atomic<uint64_t> m_igmp_queries{0};   // IGMP queries received
 };

@@ -48,6 +48,7 @@ struct dpdk_config {
     // IGMP configuration (automatically enabled for multicast if src_ip provided)
     bool igmp_respond_to_queries{true};
     std::string src_ip;                     // Source IP for IGMP (enables IGMP if dst is multicast)
+    std::optional<uint16_t> vlan_id;        // 0 or unset for untagged
 }; // struct dpdk_config
 
 struct recvmmsg_config {
@@ -62,7 +63,7 @@ struct recvmmsg_config {
 
 COMPOSITE_STRUCT(struct_props::overrides, msg_size, packet_fd_path);
 COMPOSITE_STRUCT(struct_props::dpdk_config,
-    port_id, queue_id, mempool_name, burst_size, igmp_respond_to_queries, src_ip);
+    port_id, queue_id, mempool_name, burst_size, igmp_respond_to_queries, src_ip, vlan_id);
 COMPOSITE_STRUCT(struct_props::recvmmsg_config,
     receive_batch_wait_us, output_batch_size, max_batch_delay_us);
 
@@ -138,6 +139,7 @@ private:
     // Metrics
     composite::metrics::counter<uint64_t>* m_packets_received{nullptr};
     composite::metrics::counter<uint64_t>* m_bytes_received{nullptr};
+    composite::metrics::counter<uint64_t>* m_packets_filtered{nullptr};
     composite::metrics::counter<uint64_t>* m_packets_dropped{nullptr};
     composite::metrics::counter<uint64_t>* m_kernel_drops{nullptr};
     composite::metrics::histogram* m_batch_sizes{nullptr};
