@@ -88,8 +88,10 @@ udp_source::udp_source(std::string_view id) : composite::component(id) {
         "udp_source.packets_received", "Total UDP packets received");
     m_bytes_received = &create_counter(
         "udp_source.bytes_received", "Total bytes received from network", "bytes");
+    m_packets_filtered = &create_counter(
+        "udp_source.packets_filtered", "Packets intentionally excluded from this stream");
     m_packets_dropped = &create_counter(
-        "udp_source.packets_dropped", "Packets dropped due to filtering or errors");
+        "udp_source.packets_dropped", "Malformed packets or packets dropped by receiver errors");
     m_kernel_drops = &create_counter(
         "udp_source.kernel_drops", "Packets dropped by the kernel receive queue");
     m_batch_sizes = &create_histogram_pow2(
@@ -101,6 +103,7 @@ auto udp_source::create_metrics() -> udp::metrics {
     return udp::metrics{
         .packets_received = *m_packets_received,
         .bytes_received = *m_bytes_received,
+        .packets_filtered = *m_packets_filtered,
         .packets_dropped = *m_packets_dropped,
         .kernel_drops = *m_kernel_drops,
         .batch_sizes = *m_batch_sizes
@@ -188,6 +191,7 @@ auto udp_source::property_change_handler(const composite::properties::json& diff
             .mempool_name = m_dpdk.mempool_name,
             .burst_size = m_dpdk.burst_size,
             .src_ip = m_dpdk.src_ip,
+            .vlan_id = m_dpdk.vlan_id,
             .igmp_respond_to_queries = m_dpdk.igmp_respond_to_queries,
             .metrics = create_metrics()
         };

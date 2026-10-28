@@ -42,13 +42,16 @@
 #include <rte_cycles.h>
 
 #include <chrono>
-#include <thread>
 #include <cstring>
+#include <thread>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <arpa/inet.h>
+#include <pthread.h>
+#include <sched.h>
 
 namespace {
 struct mbuf_release {
@@ -179,6 +182,9 @@ auto dpdk::init_after_queue_allocation() -> void {
 
     if (is_multicast && !m_config.src_ip.empty()) {
         m_logger->debug("multicast destination detected, enabling IGMP");
+        if (m_config.vlan_id && *m_config.vlan_id > 4094) {
+            throw std::runtime_error("DPDK VLAN ID must be between 0 and 4094");
+        }
 
         // Auto-detect source MAC address - required for IGMP
         rte_ether_addr local_mac;
@@ -207,7 +213,7 @@ auto dpdk::init_after_queue_allocation() -> void {
             .mbuf_pool = m_mempool,
             .local_mac = local_mac,
             .local_ipv4_be = local_ipv4_be,
-            .vlan_id = std::nullopt,  // No VLAN for now
+            .vlan_id = m_config.vlan_id && *m_config.vlan_id != 0 ? m_config.vlan_id : std::nullopt,
             .robustness_variable = 2,
             .unsolicited_report_interval_sec = 10.0,
             .respond_to_queries = m_config.igmp_respond_to_queries
@@ -215,38 +221,54 @@ auto dpdk::init_after_queue_allocation() -> void {
 
         m_igmp_mgr = std::make_unique<igmp::manager>(igmp_cfg);
 
-        // Send IGMP Join for the multicast group
+        // The iavf port runs with promiscuous and all-multicast modes disabled, so the VF
+        // must explicitly admit both the subscribed group and 224.0.0.1 (all-hosts).
+        // General IGMP queries are sent to the latter; without its Ethernet mapping the
+        // query never reaches igmp::manager and the switch eventually ages out the group.
+        //
+        // rte_eth_dev_mac_addr_add() returns 0 both when it installs an address and when
+        // the address already exists. There is therefore no safe ownership signal for a
+        // component-level remove. Keep these filters for the DPDK port lifetime instead
+        // of risking removal of a filter shared with another receiver.
+        const auto add_mac_filter = [this](const std::array<uint8_t, 6>& mac,
+                                           std::string_view purpose) {
+            rte_ether_addr dpdk_mac{};
+            std::memcpy(dpdk_mac.addr_bytes, mac.data(), mac.size());
+            const int ret = rte_eth_dev_mac_addr_add(m_resolved_port_id, &dpdk_mac, 0);
+            if (ret < 0) {
+                const auto msg = std::format(
+                    "failed to add {} multicast MAC filter "
+                    "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}: {} (ret={})",
+                    purpose, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                    strerror(-ret), ret);
+                m_logger->error(msg);
+                throw std::runtime_error(msg);
+            }
+            m_logger->info(
+                "admitted {} multicast MAC "
+                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                purpose, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        };
+
+        add_mac_filter(net::create_multicast_mac(m_config.ip_addr), "group");
+        add_mac_filter(net::create_multicast_mac("224.0.0.1"), "IGMP all-hosts");
+
         m_logger->info("sending IGMP join for multicast group {}", m_config.ip_addr);
         if (!m_igmp_mgr->join_group(m_config.ip_addr)) {
             m_logger->error("failed to join multicast group {} (invalid or not multicast)",
                            m_config.ip_addr);
             throw std::runtime_error("IGMP join failed");
+        }
+
+        // Restrict packet-type reporting to the classifications used by this
+        // receiver. This is not an RX traffic filter; IGMP is parsed directly
+        // from packet bytes before UDP classification below.
+        uint32_t ptypes[] = {RTE_PTYPE_L2_ETHER, RTE_PTYPE_L3_IPV4, RTE_PTYPE_L4_UDP};
+        const int ret = rte_eth_dev_set_ptypes(m_resolved_port_id, RTE_PTYPE_UNKNOWN, ptypes, 3);
+        if (ret < 0) {
+            m_logger->warn("failed to configure packet type reporting (ret={})", ret);
         } else {
-            // Configure NIC to accept multicast MAC without clobbering other filters
-            m_mcast_mac = net::create_multicast_mac(m_config.ip_addr);
-
-            rte_ether_addr dpdk_mac;
-            std::memcpy(dpdk_mac.addr_bytes, m_mcast_mac.data(), m_mcast_mac.size());
-
-            int ret = rte_eth_dev_mac_addr_add(m_resolved_port_id, &dpdk_mac, 0);
-            if (ret == 0) {
-                m_mcast_mac_added = true;
-                m_logger->info("set multicast address filter: {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                                m_mcast_mac[0], m_mcast_mac[1], m_mcast_mac[2],
-                                m_mcast_mac[3], m_mcast_mac[4], m_mcast_mac[5]);
-            } else {
-                m_logger->error("failed to set multicast address filter: {} (ret={})",
-                                strerror(-ret), ret);
-            }
-
-            // Set packet types for hardware filtering (Ethernet + IPv4 + UDP)
-            uint32_t ptypes[] = {RTE_PTYPE_L2_ETHER, RTE_PTYPE_L3_IPV4, RTE_PTYPE_L4_UDP};
-            ret = rte_eth_dev_set_ptypes(m_resolved_port_id, RTE_PTYPE_UNKNOWN, ptypes, 3);
-            if (ret < 0) {
-                m_logger->warn("failed to set packet types for hardware filtering (ret={})", ret);
-            } else {
-                m_logger->debug("configured hardware packet type filtering (Ethernet+IPv4+UDP)");
-            }
+            m_logger->debug("configured packet type reporting (Ethernet+IPv4+UDP)");
         }
     } else if (is_multicast && m_config.src_ip.empty()) {
         m_logger->warn("multicast destination {} detected but src_ip not configured - IGMP disabled. "
@@ -267,23 +289,8 @@ dpdk::~dpdk() {
     release_nic_resources();
 }
 
-// Shared by the destructor and the constructor's failure path: everything this instance
-// holds in the (process-lifetime, singleton) DPDK manager and on the NIC. Idempotent.
+// Shared by the destructor and the constructor's failure path. Idempotent.
 auto dpdk::release_nic_resources() -> void {
-    // Clear multicast address filter if added
-    if (m_mcast_mac_added) {
-        rte_ether_addr dpdk_mac;
-        std::memcpy(dpdk_mac.addr_bytes, m_mcast_mac.data(), m_mcast_mac.size());
-        int ret = rte_eth_dev_mac_addr_remove(m_resolved_port_id, &dpdk_mac);
-        if (ret == 0) {
-            m_logger->debug("cleared multicast address filter");
-        } else {
-            m_logger->warn("failed to clear multicast address filter: {} (ret={})",
-                          strerror(-ret), ret);
-        }
-        m_mcast_mac_added = false;
-    }
-
     if (m_queue_allocated) {
         auto& dpdk_mgr = composite::dpdk::manager::instance();
         dpdk_mgr.release_queue(m_config.interface, m_resolved_queue_id);
@@ -298,7 +305,27 @@ auto dpdk::start_recv(output_port_t* port) -> void {
         return;
     }
     m_out_port = port;
-    m_recv_thread = std::jthread(&dpdk::receive, this);
+
+    // The framework reserves one complete physical core per RX queue and publishes the
+    // queue-to-worker mapping through the manager. Pin this ordinary polling thread to its
+    // assigned representative CPU so multiple queues neither pile onto the first lcore nor
+    // accidentally use both SMT threads of one physical core as independent workers.
+    const auto rx_cpu = composite::dpdk::manager::instance().get_rx_worker_core(m_config.interface, m_resolved_queue_id);
+    m_recv_thread = std::jthread([this, rx_cpu](std::stop_token token) {
+        if (rx_cpu.has_value()) {
+            cpu_set_t cpuset;
+            CPU_ZERO(&cpuset);
+            CPU_SET(*rx_cpu, &cpuset);
+            if (const int ret = pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset); ret != 0) {
+                m_logger->warn("failed to pin dpdk receive thread to CPU {}: {}", *rx_cpu, strerror(ret));
+            } else {
+                m_logger->debug("dpdk receive thread pinned to CPU {}", *rx_cpu);
+            }
+        } else {
+            m_logger->warn("no DPDK lcore available for receive-thread affinity");
+        }
+        receive(token);
+    });
     if (auto ret = pthread_setname_np(m_recv_thread.native_handle(), "dpdk"); ret != 0) {
         m_logger->warn("failed to set thread name: {}", std::string{strerror(ret)});
     }
@@ -345,7 +372,7 @@ auto dpdk::receive(std::stop_token token) -> void {
 
         // Accumulate the per-packet counts in locals and record them with one atomic add each
         // after the burst, instead of a locked RMW per packet on the hot path.
-        uint64_t acc_recv = 0, acc_bytes = 0, acc_dropped = 0;
+        uint64_t acc_recv = 0, acc_bytes = 0, acc_filtered = 0, acc_dropped = 0;
 
         output_buffers.clear();
         // Process each received packet
@@ -361,13 +388,11 @@ auto dpdk::receive(std::stop_token token) -> void {
             // Extract UDP payload from packet
             auto payload = extract_udp_payload(mbuf);
 
-            // "Total UDP packets received": count EVERY observed packet as received; a
-            // dropped/filtered one was received then dropped, so it is also counted in
-            // packets_dropped. This matches the packet_mmap backend so the metric means the same
-            // thing regardless of socket type (received = forwarded + dropped).
+            // Count every non-IGMP frame observed by this queue. Frames that are valid but do not
+            // belong to the configured UDP stream are accounted separately from malformed input.
             ++acc_recv;
 
-            if (payload.valid) {
+            if (payload.result == udp_payload::disposition::forward) {
                 acc_bytes += payload.length;
 
                 // Wrap payload in external_buffer with DPDK mbuf release callback (zero-allocation)
@@ -378,7 +403,11 @@ auto dpdk::receive(std::stop_token token) -> void {
                 );
                 output_buffers.emplace_back(std::move(buffer));
             } else {
-                ++acc_dropped;
+                if (payload.result == udp_payload::disposition::filtered) {
+                    ++acc_filtered;
+                } else {
+                    ++acc_dropped;
+                }
                 rte_pktmbuf_free(mbuf);
             }
         }
@@ -394,6 +423,10 @@ auto dpdk::receive(std::stop_token token) -> void {
             m_metrics.packets_received.add(acc_recv);
         }
         if (acc_bytes != 0) { m_metrics.bytes_received.add(acc_bytes); }
+        if (acc_filtered != 0) {
+            m_pkts_filtered.fetch_add(acc_filtered, std::memory_order_relaxed);
+            m_metrics.packets_filtered.add(acc_filtered);
+        }
         if (acc_dropped != 0) {
             m_pkts_dropped.fetch_add(acc_dropped, std::memory_order_relaxed);
             m_metrics.packets_dropped.add(acc_dropped);
@@ -410,7 +443,7 @@ auto dpdk::receive(std::stop_token token) -> void {
 }
 
 auto dpdk::extract_udp_payload(rte_mbuf* mbuf) -> udp_payload {
-    udp_payload result{nullptr, 0, false};
+    udp_payload result{nullptr, 0, udp_payload::disposition::malformed};
 
     // Check for chained (multi-segment) mbufs: the parse below assumes the whole packet is
     // contiguous in the first segment.
@@ -430,6 +463,7 @@ auto dpdk::extract_udp_payload(rte_mbuf* mbuf) -> udp_payload {
     if (pkt_len >= sizeof(rte_ether_hdr) &&
         rte_is_broadcast_ether_addr(&reinterpret_cast<rte_ether_hdr*>(pkt_data)->dst_addr)) {
         m_logger->trace("Skipping broadcast packet");
+        result.result = udp_payload::disposition::filtered;
         return result;
     }
 
@@ -439,6 +473,7 @@ auto dpdk::extract_udp_payload(rte_mbuf* mbuf) -> udp_payload {
         if (l3.verdict == l3_locate::kind::truncated) {
             m_logger->trace("Packet too short for Ethernet/VLAN headers ({} bytes)", pkt_len);
         } else if (m_logger->should_log(composite::log_level::debug)) {
+            result.result = udp_payload::disposition::filtered;
             // Log first 32 bytes of packet for diagnostics
             std::string hex_dump;
             for (uint32_t i = 0; i < std::min(32u, pkt_len); i++) {
@@ -449,6 +484,7 @@ auto dpdk::extract_udp_payload(rte_mbuf* mbuf) -> udp_payload {
             m_logger->debug("Non-IPv4 packet (ether_type=0x{:04x}): {}", l3.ether_type, hex_dump);
         } else {
             m_logger->trace("Non-IPv4 packet (ether_type=0x{:04x})", l3.ether_type);
+            result.result = udp_payload::disposition::filtered;
         }
         return result;
     }
@@ -464,13 +500,14 @@ auto dpdk::extract_udp_payload(rte_mbuf* mbuf) -> udp_payload {
         m_logger->trace("{} IPv4/UDP packet ({} bytes)",
                         frame.verdict == frame_verdict::kind::filtered ? "Filtered" : "Malformed",
                         pkt_len);
+        result.result = frame.verdict == frame_verdict::kind::filtered ? udp_payload::disposition::filtered : udp_payload::disposition::malformed;
         return result;
     }
 
     result.data = pkt_data + l3.offset + frame.payload_off;
     // payload_len <= 65535 - sizeof(udphdr): always fits uint16_t.
     result.length = static_cast<uint16_t>(frame.payload_len);
-    result.valid = true;
+    result.result = udp_payload::disposition::forward;
 
     return result;
 }
@@ -517,6 +554,7 @@ auto dpdk::get_stats() -> std::map<std::string, std::string> {
 
     // Cumulative stats
     stats["pkts_recvd"] = std::to_string(m_pkts_recvd.load(std::memory_order_relaxed));
+    stats["pkts_filtered"] = std::to_string(m_pkts_filtered.load(std::memory_order_relaxed));
     stats["pkts_dropped"] = std::to_string(m_pkts_dropped.load(std::memory_order_relaxed));
     stats["bursts_empty"] = std::to_string(m_bursts_empty.load(std::memory_order_relaxed));
 

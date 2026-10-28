@@ -386,7 +386,9 @@ Runtime statistics are logged every 5 seconds at debug level:
 
 Kernel receive-queue drops are also exported separately as the
 `udp_source.kernel_drops` counter; they are not mixed into `udp_source.packets_dropped`, which
-remains reserved for filtering and receiver-internal errors.
+remains reserved for malformed input and receiver-internal errors. DPDK traffic that is valid but
+does not belong to the configured UDP stream (for example ARP broadcasts or another destination)
+is exported as `udp_source.packets_filtered` and as the `pkts_filtered` runtime statistic.
 
 ### packet_mmap
 - `pkts_recvd`: Total packets received by userspace since component start
