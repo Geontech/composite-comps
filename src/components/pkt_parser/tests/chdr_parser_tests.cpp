@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Geon Technologies, LLC
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * RFNoC CHDR parser contract: both link byte orders (and the little-endian sc16 I/Q rewrite),
+ * RFNoC CHDR parser contract: both link byte orders (payload forwarded unchanged on both),
  * CHDR_W-dependent geometry, tick -> timestamp conversion, non-data packets consumed without
  * counting as failures, per-packet re-validation under lock-in, and sequence tracking.
  */
@@ -86,7 +86,7 @@ auto overrides_with(auto&& fn) -> struct_props::signal_overrides {
 
 } // namespace
 
-TEST_CASE("little-endian CHDR: detected, sc16 rewritten I-first, defaults published",
+TEST_CASE("little-endian CHDR: detected, sc16 forwarded as-is (already I-first), defaults published",
           "[pkt_parser][chdr]") {
     parsers::chdr_parser parser{struct_props::signal_overrides{}};
     const auto pkt = make_chdr({.payload = PAYLOAD}, std::endian::little);
@@ -95,8 +95,9 @@ TEST_CASE("little-endian CHDR: detected, sc16 rewritten I-first, defaults publis
     const auto r = parser.parse(pkt, composite::metadata{});
 
     REQUIRE(r.should_send);
-    // Each LE item32 is {Q_lo, Q_hi, I_lo, I_hi}; the halves are exchanged.
-    CHECK(bytes_of(r.payload) == std::vector<uint8_t>{0x03, 0x04, 0x01, 0x02, 0x07, 0x08, 0x05, 0x06});
+    // CHDR sc16 on a little-endian link is {I_lo, I_hi, Q_lo, Q_hi}: no rewrite, zero-copy.
+    CHECK(bytes_of(r.payload) == PAYLOAD);
+    CHECK(r.payload.data() == pkt.data() + 16);
     REQUIRE(r.metadata_changed);
     CHECK(r.metadata.format.is_complex);
     CHECK(r.metadata.format.type == composite::data_type::signed_integer);
@@ -278,20 +279,6 @@ TEST_CASE("CHDR destination endpoint is published, republishing only when it cha
     REQUIRE(moved.metadata_changed);
     CHECK(epid_of(moved.metadata) == 0x0007);
     CHECK_FALSE(data(1, 0x0007).metadata_changed);
-}
-
-TEST_CASE("CHDR little-endian rewrite survives swap-pool exhaustion", "[pkt_parser][chdr][pool]") {
-    parsers::chdr_parser parser{struct_props::signal_overrides{}};
-    std::vector<composite::immutable_buffer<uint8_t>> held;  // downstream holding every buffer
-    for (uint16_t i = 0; i < 200; ++i) {
-        const std::vector<uint8_t> p{static_cast<uint8_t>(i), 0xA0, 0xB0, 0xC0};
-        auto r = parser.parse(make_chdr({.seq = i, .payload = p}, std::endian::little), {});
-        REQUIRE(r.should_send);
-        held.push_back(std::move(r.payload));
-    }
-    for (uint16_t i = 0; i < 200; ++i) {
-        CHECK(bytes_of(held[i]) == std::vector<uint8_t>{0xB0, 0xC0, static_cast<uint8_t>(i), 0xA0});
-    }
 }
 
 TEST_CASE("table detection: CHDR packets go to chdr, other protocols are not claimed by it",

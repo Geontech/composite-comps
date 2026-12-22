@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <format>
 #include <limits>
 #include <span>
@@ -132,8 +131,8 @@ auto chdr_parser::parse(
     m_dst_epid = pkt->dst_epid();
 
     // Effective metadata: CHDR describes none of it, so it is the overrides over sc16 defaults.
-    // The published endianness follows the link (after the IQ rewrite below, a little-endian
-    // sc16 payload IS little-endian I/Q pairs).
+    // The published endianness follows the link. CHDR sc16 (UHD's sc16_chdr) puts I in the low
+    // 16 bits of each 32-bit item, so a little-endian payload is already I,Q pairs in memory.
     const bool eff_complex = m_overrides.data_format.is_complex.value_or(true);
     const auto eff_type = m_ov_type.value_or(composite::data_type::signed_integer);
     const uint32_t eff_bits = m_overrides.data_format.bit_width > 0
@@ -194,49 +193,11 @@ auto chdr_parser::parse(
         result.should_send = false;
         return result;
     }
-    auto payload = data.slice(pkt->payload_start(), pkt->payload_size());
-    if (*m_link_endianness == std::endian::little && eff_complex && eff_bits == 16) {
-        payload = swap_iq_halves(payload);
-    }
-    result.payload = std::move(payload);
+    // Forwarded as-is: CHDR sc16 is I first in memory on a little-endian link (measured on an
+    // X300, FPGA compat 39, UHD 4.6: the NR PSS correlates at 0.8 unswapped, at noise swapped).
+    result.payload = data.slice(pkt->payload_start(), pkt->payload_size());
     result.should_send = true;
     return result;
-}
-
-auto chdr_parser::swap_iq_halves(const composite::immutable_buffer<uint8_t>& payload)
-    -> composite::immutable_buffer<uint8_t> {
-    // Each 32-bit item {I[31:16], Q[15:0]} stored little-endian is Q,I in memory; exchanging the
-    // two 16-bit halves gives I,Q with each component still little-endian. A pure byte
-    // permutation, so it is the same on any host. A trailing partial item (not valid sc16) is
-    // copied through untouched.
-    const auto n = payload.size();
-    auto rewrite = [&](uint8_t* dst) {
-        const uint8_t* src = payload.data();
-        std::size_t i = 0;
-        for (; i + 4 <= n; i += 4) {
-            dst[i + 0] = src[i + 2];
-            dst[i + 1] = src[i + 3];
-            dst[i + 2] = src[i + 0];
-            dst[i + 3] = src[i + 1];
-        }
-        std::memcpy(dst + i, src + i, n - i);
-    };
-
-    if (m_swap_pool == nullptr || m_swap_pool_size < n) {
-        // Power-of-two slabs so untrusted sizes cannot force a rebuild per packet; outstanding
-        // slabs keep the old pool alive.
-        const auto slab_size = std::bit_ceil(n);
-        m_swap_pool = composite::slab_pool<uint8_t>::create(slab_size, SWAP_POOL_BUFFERS);
-        m_swap_pool_size = slab_size;
-    }
-    if (auto slab = m_swap_pool->acquire()) {
-        rewrite(slab->data());
-        return composite::immutable_buffer<uint8_t>(std::move(*slab)).slice(0, n);
-    }
-    // Pool exhausted: heap fallback keeps the stream flowing instead of stalling.
-    auto heap = std::make_shared<std::vector<uint8_t>>(n);
-    rewrite(heap->data());
-    return composite::immutable_buffer<uint8_t>(std::move(heap));
 }
 
 } // namespace parsers

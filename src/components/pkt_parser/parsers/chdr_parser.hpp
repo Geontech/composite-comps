@@ -8,8 +8,6 @@
 #include "protocol_parser.hpp"
 #include "config.hpp"
 
-#include <composite/buffers/slab_pool.hpp>
-
 #include <bit>
 #include <cstdint>
 #include <memory>
@@ -31,9 +29,9 @@ namespace parsers {
  * stream (UHD assigns it per session, so it is not stable across sessions) and is constant
  * within one, so it costs a metadata rebuild only when the stream actually changes.
  *
- * Link byte order is detected (both occur in practice) and locked per activation. On a
- * little-endian link, sc16 items are 32-bit words with I in the upper half, i.e. Q first in
- * memory; those payloads are rewritten I-first so the published format means what it says.
+ * Link byte order is detected (both occur in practice) and locked per activation. The payload
+ * is forwarded unchanged: UHD 4 CHDR sc16 (sc16_chdr) puts I in the low 16 bits of each 32-bit
+ * item, so a little-endian payload is already I,Q int16 pairs in memory.
  */
 class chdr_parser : public protocol_parser {
 public:
@@ -55,9 +53,6 @@ public:
     }
 
 private:
-    auto swap_iq_halves(const composite::immutable_buffer<uint8_t>& payload)
-        -> composite::immutable_buffer<uint8_t>;
-
     struct_props::signal_overrides m_overrides;
     std::size_t m_width_bytes;
     std::optional<composite::data_type> m_ov_type;
@@ -70,12 +65,6 @@ private:
     bool m_gap_warn{false};  ///< one-shot: a sequence gap was seen (the counter carries the rate)
     bool m_ts_warn{false};   ///< one-shot: timestamped data arrived with no tick rate to convert it
     bool m_emitted{false};   ///< false until this parser has published metadata since (re)activation
-
-    // Little-endian sc16 payloads are rewritten into a NEW buffer; pooled exactly as
-    // vita49dot1_parser's PLRV byteswap (see there), with the same heap fallback.
-    static constexpr std::size_t SWAP_POOL_BUFFERS{128};
-    std::shared_ptr<composite::slab_pool<uint8_t>> m_swap_pool;
-    std::size_t m_swap_pool_size{0};
 
 }; // class chdr_parser
 

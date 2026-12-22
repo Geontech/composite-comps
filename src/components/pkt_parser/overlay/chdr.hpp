@@ -13,8 +13,8 @@
  *   CHDR_W == 64:  header | [timestamp] | NumMData x 8 bytes      | payload
  *   CHDR_W  > 64:  header + timestamp/padding share line 0 | NumMData x CHDR_W/8 bytes | payload
  *
- * Byte order is per 64-bit word and is a property of the link, not the packet (UHD runs X3xx
- * Ethernet big-endian and MPM devices little-endian), so the caller supplies it.
+ * Byte order is per 64-bit word and is a property of the link, not the packet, so the caller
+ * supplies it. UHD 4 runs X3xx and MPM devices little-endian; UHD 3 ran X3xx Ethernet big-endian.
  */
 #pragma once
 
